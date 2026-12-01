@@ -4,11 +4,14 @@
 .SYNOPSIS
 将已有的 Windows OpenSSH Server 接入为 LazyCat SSH 节点。
 .DESCRIPTION
-为一个已有的本地标准用户配置仅限证书的登录方式，并输出一条
+为一个已有的本地账户配置仅限证书的登录方式，并输出一条
 用于控制端 Gist 的 hosts 条目，无需任何写入 Gist 的凭据。
 请在本机运行，因为重启 sshd 可能会中断现有的 SSH 会话。
 .EXAMPLE
 .\lazycat-ssh-node.ps1 -User lazycat -Alias win-dev-01 -Address win-dev-01.example.net -CaPublicKeyFile .\lazycat-ssh-ca.pub
+.PARAMETER AllowAdmin
+允许接入本地管理员账户。管理员通过 SSH 登录时直接获得已提权的令牌，
+持有含该账户名证书的人即可完全控制本机。
 .PARAMETER Port
 向控制端公布的端口。省略时自动识别唯一生效的监听端口。
 .PARAMETER Route
@@ -35,6 +38,9 @@ param(
 
     [Parameter(Mandatory, ParameterSetName = 'Join')]
     [string]$CaPublicKeyFile,
+
+    [Parameter(ParameterSetName = 'Join')]
+    [switch]$AllowAdmin,
 
     [Parameter(ParameterSetName = 'Join')]
     [ValidateRange(1, 65535)]
@@ -190,12 +196,14 @@ if (-not $Remove) {
     if (-not (Test-NodeAddress $Address)) { throw '请在 -Address 中指定 IPv4 地址、IPv6 地址或 DNS 主机名。' }
     $User = $User.ToLowerInvariant()
     $account = Get-LocalUser -Name $User
-    if (-not $account.Enabled -or $account.PrincipalSource -ne 'Local') {
-        throw "'$User' 必须是已启用的本地 Windows 账户。"
+    # A Microsoft account signs in to the desktop with its e-mail address but
+    # still has a local account name, which is what sshd and the certificate use.
+    if (-not $account.Enabled -or [string]$account.PrincipalSource -notin @('Local', 'MicrosoftAccount')) {
+        throw "'$User' 必须是已启用的本地 Windows 账户或微软账户。"
     }
     $adminGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
-    if (Get-LocalGroupMember -SID $adminGroup | Where-Object { $_.SID -eq $account.SID }) {
-        throw "'$User' 是本地管理员。请为 LazyCat SSH 选择标准用户。"
+    if (-not $AllowAdmin -and (Get-LocalGroupMember -SID $adminGroup | Where-Object { $_.SID -eq $account.SID })) {
+        throw "'$User' 是本地管理员。请选择标准用户，或确认风险后加 -AllowAdmin。"
     }
     if ($candidateText -match '(?im)^[ \t]*(?:Include|TrustedUserCAKeys|AuthorizedPrincipalsFile|AuthorizedPrincipalsCommand)[ \t=]') {
         throw 'sshd_config 已包含其他配置文件或证书策略。接入此主机前，请先审阅现有的 SSH 策略。'
