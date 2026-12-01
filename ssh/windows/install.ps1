@@ -198,7 +198,8 @@ function Invoke-Join($files) {
     $profiles = $FirewallProfile
     if (-not $profiles) {
         $profiles = @('Domain', 'Private')
-        $public = Get-PublicNetwork $address
+        # A function return unrolls the array; StrictMode rejects .Count on one result or none.
+        $public = @(Get-PublicNetwork $address)
         if ($public.Count -gt 0) {
             Write-Host "连接所用的网络「$($public[0].Name)」是公用网络，防火墙规则默认不在公用网络下生效。"
             if (Confirm-Step '是否也在公用网络下放行 SSH（仍只限上面填写的来源）？' $true) { $profiles += 'Public' }
