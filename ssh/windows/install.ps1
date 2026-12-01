@@ -8,7 +8,7 @@
 
 不带参数时显示菜单，只询问无法推断的值。它把 setup-openssh.ps1 和
 lazycat-ssh-node.ps1 下载到 %ProgramData%\LazyCat\ssh-windows，安装系统自带的
-OpenSSH Server，缺少登录账号时创建普通账号，并接入 LazyCat CA。两个底层脚本均可
+OpenSSH Server，询问登录账号（缺失时创建普通账号），并接入 LazyCat CA。两个底层脚本均可
 重复执行，重跑会保留已有状态。
 
 本文件以带 BOM 的 UTF-8 保存：Windows PowerShell 5.1 会把无 BOM 的 UTF-8 中文按
@@ -20,7 +20,10 @@ CA 公钥整行（在 CA 端执行 cat ~/.lazycat/ssh-ca/lazycat-ssh-ca.pub）�
 .PARAMETER Address
 控制端连接本机使用的地址。默认取有默认网关的物理网卡 IPv4，忽略代理 TUN、VPN、虚拟机等虚拟网卡。
 .PARAMETER User
-证书登录使用的本地普通账号，缺失时自动创建。默认 lazycat。
+证书登录使用的本地账号。默认 lazycat，缺失时自动创建普通账号；也可以填本机已有的账号。
+.PARAMETER AllowAdmin
+允许使用本地管理员账号（例如自己日常登录的账号）。不加时，交互模式会说明风险并询问，
+-Yes 模式直接拒绝。
 .PARAMETER AllowedRemoteAddress
 传给 setup-openssh.ps1 的防火墙来源。默认 LocalSubnet。
 .PARAMETER FirewallProfile
@@ -37,6 +40,7 @@ param(
     [Parameter(ParameterSetName = 'Join')][string]$Alias,
     [Parameter(ParameterSetName = 'Join')][string]$Address,
     [Parameter(ParameterSetName = 'Join')][string]$User = 'lazycat',
+    [Parameter(ParameterSetName = 'Join')][switch]$AllowAdmin,
     [Parameter(ParameterSetName = 'Join')][string[]]$AllowedRemoteAddress,
     [Parameter(ParameterSetName = 'Join')][ValidateSet('Domain', 'Private', 'Public', 'Any')][string[]]$FirewallProfile,
     [Parameter(ParameterSetName = 'Join')][ValidateRange(1, 65535)][int]$Port,
@@ -182,7 +186,14 @@ function Invoke-Join($files) {
     $alias = if ($Alias) { $Alias } else { Read-Default '控制端使用的别名' (Get-DefaultAlias) }
     $address = if ($Address) { $Address } else { Read-Default '控制端连接本机的地址' (Get-DefaultAddress) }
     if (-not $address) { throw '未能检测到可用地址，请通过 -Address 指定。' }
-    $account = $User.ToLowerInvariant()
+    $account = if ($scriptParameters.ContainsKey('User')) { $User } else {
+        Read-Default "登录账号（回车新建专用普通账号；也可填本机已有账号，当前用户是 $env:USERNAME）" $User
+    }
+    $account = $account.ToLowerInvariant()
+    # Same rule as lazycat-ssh-node.ps1, checked before anything changes.
+    if ($account -notmatch '\A[a-z0-9][a-z0-9._-]{0,19}\z') {
+        throw "账号名 '$account' 不受支持：只能用字母、数字、点、下划线和连字符，最长 20 个字符。"
+    }
     $sources = if ($AllowedRemoteAddress) { $AllowedRemoteAddress } else { @((Read-Default '允许连接的来源（IP、CIDR 网段或 LocalSubnet，多个用逗号分隔）' 'LocalSubnet') -split '\s*,\s*') }
     $profiles = $FirewallProfile
     if (-not $profiles) {
@@ -194,15 +205,24 @@ function Invoke-Join($files) {
         }
     }
     $existing = Get-LocalUser -Name $account -ErrorAction SilentlyContinue
-    # Refuse before changing anything; the node script would reject it after OpenSSH setup.
-    if ($existing -and (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID -eq $existing.SID })) {
-        throw "'$account' 是本地管理员账号。请用 -User 指定一个普通账号名，例如 lazycat。"
+    # Decide before changing anything; the node script would reject it after OpenSSH setup.
+    $isAdmin = $existing -and (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID -eq $existing.SID })
+    if ($isAdmin -and -not $AllowAdmin) {
+        if ($Yes) { throw "'$account' 是本地管理员账号。请用 -User 指定一个普通账号名，或确认风险后加 -AllowAdmin。" }
+        Write-Host ''
+        Write-Host "'$account' 是本地管理员账号。接入后："
+        Write-Host '  - 通过 SSH 登录直接获得管理员权限（不经过 UAC），持有 CA 签发证书的人即可完全控制本机'
+        Write-Host '  - 该账号的 SSH 密码登录和 authorized_keys 公钥登录会被关闭，只能用证书登录'
+        Write-Host '  - 桌面登录（密码、PIN、Windows Hello）和远程桌面不受影响'
+        if (-not (Confirm-Step "仍然使用 '$account'？" $false)) { Write-Host '已取消，未做任何改动。'; return }
     }
 
     Write-Host ''
     Write-Host '即将执行：'
     Write-Host "  - 安装并配置系统自带的 OpenSSH Server（来源：$($sources -join ', ')；网络类型：$($profiles -join ', ')）"
     if (-not $existing) { Write-Host "  - 创建本地普通账号 '$account'" }
+    elseif ($isAdmin) { Write-Host "  - 使用已有的管理员账号 '$account'" }
+    else { Write-Host "  - 使用已有账号 '$account'" }
     Write-Host "  - 为 '$account' 接入 LazyCat CA，别名 '$alias'，地址 $address（会重启 sshd）"
     if (-not (Confirm-Step '继续？' $true)) { Write-Host '已取消，未做任何改动。'; return }
 
@@ -216,6 +236,7 @@ function Invoke-Join($files) {
     $joinArgs = @{ User = $account; Alias = $alias; Address = $address; CaPublicKeyFile = $caFile; Route = $Route }
     if ($Port) { $joinArgs.Port = $Port }
     if ($Via) { $joinArgs.Via = $Via }
+    if ($isAdmin) { $joinArgs.AllowAdmin = $true }
     $entry = ((& $files.Node @joinArgs) -join "`n") -replace "`r", ''
 
     Write-Host ''
@@ -261,7 +282,7 @@ switch ($mode) {
     'Remove' {
         if (-not (Confirm-Step '撤销 LazyCat 证书登录，并恢复原来的 SSH 配置？' $true)) { return }
         & $files.Node -Remove -Confirm:$false | Out-Host
-        Write-Host 'OpenSSH Server、防火墙规则和登录账号均已保留。账号不再需要时可删除，例如：Remove-LocalUser lazycat'
+        Write-Host 'OpenSSH Server、防火墙规则和登录账号均已保留。如果账号是接入时新建的 lazycat，不再需要时可删除：Remove-LocalUser lazycat'
         Write-Host '还需要删除 Gist 中的条目并同步，控制端才不再显示这台机器。'
     }
     default { Invoke-Join $files }

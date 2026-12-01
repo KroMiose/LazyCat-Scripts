@@ -50,6 +50,21 @@ try {
     if (-not $refused) { throw 'An administrator account was not refused.' }
     if ((Get-FileHash -LiteralPath $config).Hash -ne $beforeAdmin.Hash) { throw 'Refusing an administrator still changed sshd_config.' }
 
+    # With -AllowAdmin the existing administrator is enrolled as is.
+    $admin = $env:USERNAME.ToLowerInvariant()
+    $null = & $paste -CaPublicKey $caKey -Alias 'ci-admin' -Address '127.0.0.1' -User $admin -AllowAdmin @common
+    # smoke.ps1 restricts the Server image to this group; see the comment there.
+    Add-LocalGroupMember -Name 'lazycat-ci-ssh' -Member $admin
+    $hostPublicKey = (Get-Content -LiteralPath (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub') -Raw).Trim()
+    [IO.File]::WriteAllText($knownHosts, "[127.0.0.1]:$port $hostPublicKey`n")
+    [IO.File]::WriteAllText($clientConfig, '')
+    $sshArgs = @('-F', $clientConfig, '-p', "$port", '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+        '-o', "UserKnownHostsFile=$($knownHosts.Replace('\', '/'))", '-o', 'StrictHostKeyChecking=yes',
+        '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=5', '-i', $loginKey)
+    $null = Invoke-TestNative $keygen @('-s', (Join-Path $temp 'ca'), '-I', 'lazycat-ci', '-n', $admin, '-V', '-1m:+5m', "$loginKey.pub")
+    $loggedIn = (Invoke-TestNative $ssh ($sshArgs + @("$admin@127.0.0.1", 'whoami'))) -join "`n"
+    if ($loggedIn.Trim() -notmatch ('\\' + [regex]::Escape($admin) + '$')) { throw "Unexpected Windows identity: $loggedIn" }
+
     $entry = (& $paste -CaPublicKey $caKey -Alias 'ci-paste' -Address '127.0.0.1' -User $user @common) -join "`n"
     # Only the Gist entry reaches the pipeline; progress goes to the host.
     if ($entry -notmatch "\A  'ci-paste':`n    user: '$user'`n    lan_host: '127\.0\.0\.1'`n    lan_port: $port\z") {
@@ -82,12 +97,6 @@ try {
     }
     & $install -Status
 
-    $hostPublicKey = (Get-Content -LiteralPath (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub') -Raw).Trim()
-    [IO.File]::WriteAllText($knownHosts, "[127.0.0.1]:$port $hostPublicKey`n")
-    [IO.File]::WriteAllText($clientConfig, '')
-    $sshArgs = @('-F', $clientConfig, '-p', "$port", '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
-        '-o', "UserKnownHostsFile=$($knownHosts.Replace('\', '/'))", '-o', 'StrictHostKeyChecking=yes',
-        '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=5', '-i', $loginKey)
     $null = Invoke-TestNative $keygen @('-s', (Join-Path $temp 'ca'), '-I', 'lazycat-ci', '-n', $user, '-V', '-1m:+5m', "$loginKey.pub")
     $loggedIn = (Invoke-TestNative $ssh ($sshArgs + @("$user@127.0.0.1", 'whoami'))) -join "`n"
     if ($loggedIn.Trim() -notmatch ('\\' + [regex]::Escape($user) + '$')) { throw "Unexpected Windows identity: $loggedIn" }
@@ -96,7 +105,7 @@ try {
     $output = Invoke-TestNative $ssh ($sshArgs + @("$user@127.0.0.1", 'whoami')) 255
     if (($output -join "`n") -notmatch 'Permission denied') { throw "Expected login to fail after removal, got: $output" }
     if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) { throw 'Removal deleted the account; it should be kept.' }
-    Write-Host 'Paste entry: admin refusal, account creation, enrollment, idempotence, login and removal passed.'
+    Write-Host 'Paste entry: admin refusal, admin opt-in, account creation, enrollment, idempotence, login and removal passed.'
 } catch {
     Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 15 -ErrorAction SilentlyContinue |
         Format-Table -Wrap -Property TimeCreated, Id, Message
