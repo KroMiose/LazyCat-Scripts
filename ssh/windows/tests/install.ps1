@@ -52,7 +52,9 @@ try {
 
     # With -AllowAdmin the existing administrator is enrolled as is.
     $admin = $env:USERNAME.ToLowerInvariant()
-    $null = & $paste -CaPublicKey $caKey -Alias 'ci-admin' -Address '127.0.0.1' -User $admin -AllowAdmin @common
+    # Without -FirewallProfile, so the public network detection runs too.
+    $detect = $common.Clone(); $detect.Remove('FirewallProfile')
+    $null = & $paste -CaPublicKey $caKey -Alias 'ci-admin' -Address '127.0.0.1' -User $admin -AllowAdmin @detect
     # smoke.ps1 restricts the Server image to this group; see the comment there.
     Add-LocalGroupMember -Name 'lazycat-ci-ssh' -Member $admin
     $hostPublicKey = (Get-Content -LiteralPath (Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub') -Raw).Trim()
