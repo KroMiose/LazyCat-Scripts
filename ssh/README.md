@@ -6,6 +6,8 @@ LazyCat SSH 是一套轻量级的 SSH 基础设施管理工具，旨在通过 **
 
 本项目定位为个人管理员工具。CA SSH 账户有直接使用 CA 私钥签发的权限，不是面向团队的受限授权服务。已有 root 身份创建的 CA 继续由原身份管理，不因文档改为普通用户入口而搬迁。
 
+> **Go 候选客户端已归档（2026-12-17）**：不再推进发布与逐机迁移，Shell 客户端（`ssh/client/lazycat-ssh.sh`）是唯一维护线；新功能（如站点感知主 alias）只在 Shell 实现，Go 候选不支持。Go 代码与测试保留以备查阅，归档点为标签 `archive/ssh-go-candidate`。
+
 Go 候选客户端与验证边界见 [整改记录](../docs/REMEDIATION.md) 和 [测试契约](../docs/TESTING.md)。当前公开 Shell 入口尚未切换到 Go。Go 同步保留已有托管 Include 的位置；标记内有未知手改指令时返回冲突，不自动覆盖或卸载。
 
 它解决了传统 `authorized_keys` 管理痛点：
@@ -276,6 +278,45 @@ hosts:
   - 想强制某条线路总走跳板：使用 `lan_via/wan_via/tun_via` 显式指定（例如 `lan_via: bastion-lan`）。
 - 为了避免同域名/同端口复用导致 `known_hosts` 冲突，脚本会为每个 Host 自动写入 `HostKeyAlias <alias>`；如果需要清理某个 alias 的旧指纹，可执行 `ssh-keygen -R <alias>`（例如：`ssh-keygen -R your-server-wan`）。
 
+#### 3.1.1 站点感知（可选）：不带后缀的 alias 按所在网络自动选路
+
+`default_route` 是静态的：例如 `lan` 时，离开内网后 `ssh <alias>` 必然失败。为主机声明所在站点后，主 alias 会在每次连接时按客户端**当前默认网关的 MAC 地址**判断位置（网段可能撞车，网关 MAC 不会），`-lan/-wan/-tun` 别名保持不变，用于手动指定线路。
+
+```yaml
+sites:
+  home:
+    gateways: ["02:00:5e:00:00:01"]   # 该网络默认网关的 MAC，可写多个（如旁路由与主路由）
+  office:
+    gateways: ["02:00:5e:00:00:02"]
+hosts:
+  bastion:
+    site: home                 # 客户端在 home -> lan；其他位置 -> wan
+    lan_host: 192.168.1.16
+    wan_host: home.example.com
+    wan_port: 2222
+  nas:
+    site: home
+    lan_host: 192.168.1.20
+    via: bastion               # 站点外经跳板；跳板也有 site 时直接用其主 alias，跳板同样自动选路
+  office-mac:
+    site: office
+    lan_host: 10.20.0.104
+    tun_host: 192.168.1.16     # 家里 FRPS 入口，仅在家可达
+    tun_port: 6022
+    wan_host: 192.168.1.16     # 其他位置：经家里跳板到同一入口
+    wan_port: 6022
+    wan_via: bastion
+    from:
+      home: tun                # 客户端在 home 时走 tun
+```
+
+规则：
+
+- 客户端位于主机的 `site` -> `lan` 线路（需 `lan_host`）；位于 `from` 中的站点 -> 指定线路；其他位置 -> `away` 指定的线路，未写时依次取 `wan`、`tun`，都没有时经 `via` 跳板访问 `lan_host`。
+- 生成的配置形如 `Match originalhost <alias> exec "<家目录>/.ssh/config.d/lazycat-site.sh <mac>..."`。探测脚本由客户端以固定内容生成，参数只有校验过的 MAC；Gist 仍不能写入任何命令。它只读本机路由表与邻居表（邻居表缺项时向网关发一个 ping），不访问外网；透明代理的 TUN 默认路由没有网关 MAC，会被忽略。
+- 判断失败或误判时只会选错线路：每个 alias 固定 `HostKeyAlias` 且主机指纹严格校验，不会静默连到别的机器；此时改用带后缀的 alias。
+- 需要 Shell 客户端支持（macOS/Linux）；旧版客户端会忽略这些字段，按 `default_route` 生成。若同时把 `via` 改指向带 `site` 的主 alias，旧客户端离开内网后会失效，应先升级所有客户端。
+
 #### 3.2 成员安装与同步
 
 在开发者电脑上运行：
@@ -315,6 +356,7 @@ ssh prod-db
 
 - **手动续期**：运行 `lazycat-ssh renew-certs`。
 - **自动续期**：运行 `lazycat-ssh` -> 选择 `5) 安装后台自动续期`（支持 macOS Launchd / Linux Systemd）。
+- **后台任务同时同步 Gist**：后台任务执行 `lazycat-ssh auto-sync`：先完整同步（拉取 Gist、重新生成配置、续签），因此 Gist 的修改会在一个间隔内自动生效到所有客户端；同步失败（如 Gist 改坏未通过校验）时保留现有 SSH 配置，仍单独续签一次。`~/.ssh/config` 的 Include 块已在开头时不再重复备份和重写。旧版本安装的后台任务仍执行 `renew-certs`，升级程序后需重新运行一次“安装后台自动续期”才会改用 `auto-sync`。程序本身不会自动更新，需重新运行安装命令。
 
 ### 查看续签执行状态（macOS / Linux）
 
