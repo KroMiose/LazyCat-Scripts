@@ -152,6 +152,63 @@ class LegacySite(SiteFixture, unittest.TestCase):
                 self.assertEqual(snapshot(home / '.ssh'), before)
 
 
+class LegacySiteProbe(SiteFixture, unittest.TestCase):
+    """The generated probe retries transient gaps and records why it decided "not here"."""
+
+    NETSTAT = '#!/bin/sh\nn=$(cat "$HOME/netstat-calls" 2>/dev/null || echo 0); echo $((n+1)) > "$HOME/netstat-calls"\n' \
+              '[ "$n" -lt "$(cat "$HOME/netstat-empty")" ] && exit 0\nprintf "default 10.9.0.1 UGScg en0\\n"\n'
+    ARP = '#!/bin/sh\nn=$(cat "$HOME/arp-calls" 2>/dev/null || echo 0); echo $((n+1)) > "$HOME/arp-calls"\n' \
+          '[ "$n" -lt "$(cat "$HOME/arp-empty")" ] && { echo "? ($2) at (incomplete) on en0 ifscope [ethernet]"; exit 0; }\n' \
+          'echo "? ($2) at $(cat "$HOME/gateway-mac") on en0 ifscope [ethernet]"\n'
+
+    def probe(self, home, mac, netstat_empty=0, arp_empty=0):
+        for name, value in (('gateway-mac', mac), ('netstat-empty', netstat_empty), ('arp-empty', arp_empty)):
+            (home / name).write_text(f'{value}\n')
+        for name in ('netstat-calls', 'arp-calls'):
+            (home / name).unlink(missing_ok=True)
+        return subprocess.run([str(home / '.ssh/config.d/lazycat-site.sh'), HOME_MAC],
+                              env=environment(home), capture_output=True, text=True, timeout=10).returncode
+
+    def test_probe_retries_transient_gaps_and_logs_misses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory); binary = self.prepare(home, INVENTORY)
+            self.assertEqual(self.sync(home, binary).returncode, 0)
+            stubs = home / 'stubs'; stubs.mkdir()
+            (stubs / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+            (stubs / 'netstat').write_text(self.NETSTAT)
+            (stubs / 'arp').write_text(self.ARP)
+            (stubs / 'ping').write_text('#!/bin/sh\nexit 1\n')
+            for path in stubs.iterdir(): path.chmod(0o755)
+            probe = home / '.ssh/config.d/lazycat-site.sh'
+            probe.write_text(probe.read_text().replace('\nPATH=/usr/sbin:/sbin:/usr/bin:/bin\n', f'\nPATH={stubs}:/usr/bin:/bin\n'))
+            log = home / '.lazycat/ssh/site.log'
+
+            # Route table or neighbor entry briefly missing: a later round still finds home.
+            self.assertEqual(self.probe(home, HOME_MAC, netstat_empty=1), 0)
+            self.assertEqual(self.probe(home, HOME_MAC, arp_empty=2), 0)
+            self.assertFalse(log.exists())
+
+            # Another site's gateway is conclusive: no retries, one log line naming what was seen.
+            self.assertEqual(self.probe(home, OFFICE_MAC), 1)
+            self.assertEqual((home / 'netstat-calls').read_text().strip(), '1')
+            line = log.read_text().splitlines()[-1]
+            self.assertIn('other-site rounds=1', line)
+            self.assertIn(f'10.9.0.1={OFFICE_MAC}', line)
+
+            # Gaps that persist end after three rounds and say so.
+            self.assertEqual(self.probe(home, HOME_MAC, netstat_empty=9), 1)
+            self.assertIn('no-gateway rounds=3', log.read_text().splitlines()[-1])
+            self.assertEqual(self.probe(home, HOME_MAC, arp_empty=9), 1)
+            self.assertIn('no-gateway-mac rounds=3', log.read_text().splitlines()[-1])
+
+            # The log stays bounded.
+            log.write_text('old\n' * 400)
+            self.assertEqual(self.probe(home, OFFICE_MAC), 1)
+            lines = log.read_text().splitlines()
+            self.assertEqual(len(lines), 200)
+            self.assertIn('other-site', lines[-1])
+
+
 class LegacyAutoSync(SiteFixture, unittest.TestCase):
     """Scheduled entrypoint: sync the inventory, or keep the published files and still renew."""
 

@@ -314,6 +314,8 @@ hosts:
 
 - 客户端位于主机的 `site` -> `lan` 线路（需 `lan_host`）；位于 `from` 中的站点 -> 指定线路；其他位置 -> `away` 指定的线路，未写时依次取 `wan`、`tun`，都没有时经 `via` 跳板访问 `lan_host`。
 - 生成的配置形如 `Match originalhost <alias> exec "<家目录>/.ssh/config.d/lazycat-site.sh <mac>..."`。探测脚本由客户端以固定内容生成，参数只有校验过的 MAC；Gist 仍不能写入任何命令。它只读本机路由表与邻居表（邻居表缺项时向网关发一个 ping），不访问外网；透明代理的 TUN 默认路由没有网关 MAC，会被忽略。
+- 读不到默认网关或网关 MAC 时（刚接入网络、路由或邻居表短暂刷新），探测脚本会重试，最多 3 轮、约 1 秒；只有看到的网关 MAC 都不在列表中，才直接判定为不在该站点。每次判定为不在站点时，会在 `~/.lazycat/ssh/site.log` 记一行原因（`other-site`、`no-gateway`、`no-gateway-mac`）和当时看到的网关 MAC，超过 400 行时只保留最近 200 行。主 alias 意外走了外网线路时，先看这个文件。
+- 固定在某个站点运行的后台服务（如调度守护进程），建议直接用 `-lan`/`-tun` 别名，不依赖探测结果。
 - 判断失败或误判时只会选错线路：每个 alias 固定 `HostKeyAlias` 且主机指纹严格校验，不会静默连到别的机器；此时改用带后缀的 alias。
 - 需要 Shell 客户端支持（macOS/Linux）；旧版客户端会忽略这些字段，按 `default_route` 生成。若同时把 `via` 改指向带 `site` 的主 alias，旧客户端离开内网后会失效，应先升级所有客户端。
 
