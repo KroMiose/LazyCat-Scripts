@@ -580,24 +580,42 @@ mac_of() {
     arp -n "$1" 2>/dev/null | awk '{for(i=1;i<NF;i++)if($i=="at")print $(i+1)}'
   else
     ip neigh show "$1" 2>/dev/null | awk '{for(i=1;i<NF;i++)if($i=="lladdr")print $(i+1)}'
-  fi | norm
+  fi | norm | sort -u
 }
-hit() {
-  for m in $(mac_of "$1"); do
-    case "$want" in *" $m "*) return 0 ;; esac
+nap() { sleep 0.3 2>/dev/null || sleep 1; }
+# 读到网关且 MAC 都齐全、但没有命中时，才确认不在该站点；读不到默认网关或网关 MAC
+# （刚接入网络、路由或邻居表短暂刷新）时，向网关发一个包、稍等后重试，最多 3 轮。
+round=0
+while :; do
+  round=$((round + 1)); seen=""; unsure=""
+  for gw in $(gateways); do
+    macs=$(mac_of "$gw")
+    for m in $macs; do
+      case "$want" in *" $m "*) exit 0 ;; esac
+    done
+    [ -n "$macs" ] || unsure="$unsure $gw"
+    seen="$seen $gw=$(printf '%s' "$macs" | tr '\n' ',')"
   done
-  return 1
-}
-missing=""
-for gw in $(gateways); do
-  hit "$gw" && exit 0
-  [ -n "$(mac_of "$gw")" ] || missing="$missing $gw"
+  if [ -z "$seen" ]; then reason=no-gateway
+  elif [ -n "$unsure" ]; then reason=no-gateway-mac
+  else reason=other-site; break
+  fi
+  [ "$round" -lt 3 ] || break
+  for gw in $unsure; do
+    if [ "$os" = Darwin ]; then ping -c1 -t1 "$gw"; else ping -c1 -W1 "$gw"; fi >/dev/null 2>&1
+  done
+  nap
 done
-# 邻居表里还没有网关（刚接入网络）时，向网关发一个包后再查一次。
-for gw in $missing; do
-  if [ "$os" = Darwin ]; then ping -c1 -t1 "$gw"; else ping -c1 -W1 "$gw"; fi >/dev/null 2>&1
-  hit "$gw" && exit 0
-done
+# 判为不在站点时记一行原因，便于排查误判；日志超过 400 行时保留最近 200 行。
+dir="${HOME:-}/.lazycat/ssh"
+if [ -n "${HOME:-}" ] && [ -d "$dir" ]; then
+  log="$dir/site.log"
+  printf '%s %s rounds=%s want:%s gateways:%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$reason" "$round" \
+    "$(printf '%s' "$want" | sed 's/ *$//')" "${seen:- none}" >>"$log" 2>/dev/null
+  if [ "$(wc -l <"$log" 2>/dev/null || echo 0)" -gt 400 ]; then
+    tail -n 200 "$log" >"$log.$$" 2>/dev/null && mv -f "$log.$$" "$log" 2>/dev/null
+  fi
+fi
 exit 1
 LAZYCAT_SITE_EOF
 }

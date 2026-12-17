@@ -40,6 +40,7 @@
     "test_legacy_site_entrypoint.LegacyAutoSync.test_repeated_auto_sync_does_not_rewrite_or_back_up_ssh_config",
     "test_legacy_site_entrypoint.LegacySite.test_invalid_site_inventory_does_not_publish_configuration",
     "test_legacy_site_entrypoint.LegacySite.test_main_alias_follows_gateway_mac",
+    "test_legacy_site_entrypoint.LegacySiteProbe.test_probe_retries_transient_gaps_and_logs_misses",
     "test_legacy_source_entrypoint.LegacySource.test_check_source_never_executes_and_preserves_percent_q",
     "test_legacy_source_entrypoint.LegacySource.test_daily_commands_do_not_install_program_or_dependencies",
     "test_legacy_source_entrypoint.LegacySource.test_standalone_daily_entrypoint_does_not_fetch_missing_library",
