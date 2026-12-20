@@ -1,5 +1,7 @@
 # LazyCat-Scripts 懒猫脚本 🐾
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
+
 这里是 KroMiose 收集和编写的各种常用 脚本/命令，希望能让聪明的"懒猫"们生活更轻松！(ฅ'ω'ฅ)
 
 ## ⚠️ 免责声明 (Disclaimer)
@@ -827,6 +829,10 @@ make test
 ```
 
 个人服务器和路由器不会因本仓库测试而被访问或迁移。真实设备是否可用，需要在明确的逐机范围内保留旧会话并验证新连接；QEMU 的 OpenWrt 结果不能替代 ImmortalWrt 硬件与 NAT 路径验收。
+
+## 📄 许可证
+
+本项目采用 [MITNC-1.0 (MIT + NO CLAUDE)](./LICENSE) 许可协议。
 
 > ✨ 更多好用的脚本正在制作中，敬请期待！
 

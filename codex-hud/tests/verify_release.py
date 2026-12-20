@@ -24,7 +24,7 @@ arch = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"
 binary = folder / f"codex-hud-{system}-{arch}"
 binary.chmod(0o755)
 assert subprocess.check_output([binary, "version"], text=True).strip() == "codex-hud " + tag
-assert "MIT License" in subprocess.check_output([binary, "licenses"], text=True)
+assert "MITNC-1.0" in subprocess.check_output([binary, "licenses"], text=True)
 subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("lifecycle.py")), binary], check=True)
 subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("installer.py")), binary, folder / "install.sh"], check=True)
 print("PASS downloaded Release:", tag, system, arch)
